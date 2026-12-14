@@ -12,11 +12,12 @@ Run the complete test script from the repository root.
 ./scripts/test-hdr.sh
 ```
 
-The script builds seven standalone test executables with `-warnings-as-errors`.
+The script builds eight standalone test executables with `-warnings-as-errors`.
 
 | Suite | Coverage |
 | --- | --- |
 | `LightingStateTests` | Disabled effect selection, enabled effect changes, idempotent requests, temporary keyboard strength and rapid off/on transitions. |
+| `AppControllerTests` | Delayed restoration, blocked writes, conflict recovery, HDR and SDR groups, reconnects, idle polling, shortcut profile preservation, repeated activation and backlight read counts. |
 | `GammaBoostSessionTests` | HDR stability, helper protocol, busy retries, latest requested strength, recovery, delayed replies, explicit restoration outcomes and terminal errors. |
 | `BrightnessEventTests` | Native press/release routing, held-key handoff, replacement events and event-state reset. |
 | `BrightnessKeyRoutingTests` | SDR-to-HDR decisions, standard and fine steps, unavailable hardware values and partial brightness synchronization. |
@@ -27,6 +28,16 @@ The script builds seven standalone test executables with `-warnings-as-errors`.
 These tests use controlled helper and display fixtures. The full script, local release build, bundled-license comparison and strict app-signature verification passed for the validated local revision.
 
 ## 🖥️ Native UI and display checks
+
+### 1.0.6 development build
+
+On December 15, 2026, an isolated controller on macOS 27.2.1 read one built-in HDR display and one external SDR display. The menu and settings views were laid out offscreen. The controller completed 20 cycles of effect changes and preserved the manual request through simulated sleep, session lock and wake events. Simulated terminal renderer errors stopped the background display timer. Active requests, HDR preparation, restoration and front-window tracking kept the timer running.
+
+The isolated controller only read display state. Both architecture-specific development disk images passed signature, deployment target, bundle and checksum verification.
+
+A separate check on the built-in HDR display compared the installed build's gamma tables with a baseline recorded before the upgrade. Turning Boost off and quitting the app normally with Boost active each restored all 1,024 samples per RGB channel exactly. Restarting the app reproduced the previous Boost curve. Native brightness stayed at 95.66% throughout. Physical sleep and wake, forced termination and backlight writes remain untested on this build.
+
+### Earlier device checks
 
 The local validation environment used macOS 27.2.1, Swift 6.4.2 and an Apple silicon MacBook with its built-in display.
 

@@ -76,7 +76,9 @@ struct LightingState: Equatable {
     }
 
     mutating func activate(_ effect: LightingEffect, keyboardBoost: Double? = nil) -> Bool {
-        guard selectedEffect != effect || !isEnabled || self.keyboardBoost != keyboardBoost else { return false }
+        if selectedEffect == effect, isEnabled, keyboardBoost == nil || self.keyboardBoost == keyboardBoost {
+            return false
+        }
         selectedEffect = effect
         isEnabled = true
         self.keyboardBoost = keyboardBoost

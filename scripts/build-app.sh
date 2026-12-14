@@ -84,6 +84,9 @@ cp Packaging/Info.plist "$app/Contents/"
 if [[ -n "$app_version" ]]; then
     plutil -replace CFBundleShortVersionString -string "$app_version" "$app/Contents/Info.plist"
 fi
+if [[ -z "$app_version" || "${LUMA_DEVELOPMENT_BUILD:-}" == true ]]; then
+    plutil -insert LumaLumaDevelopmentBuild -bool true "$app/Contents/Info.plist"
+fi
 if [[ -n "$build_number" ]]; then
     plutil -replace CFBundleVersion -string "$build_number" "$app/Contents/Info.plist"
 fi

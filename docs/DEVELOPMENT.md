@@ -39,7 +39,7 @@ For a Universal app containing both `arm64` and `x86_64` code, run
 ./scripts/build-app.sh release universal
 ```
 
-Both the app and gamma helper are built for each architecture, then merged with `lipo`. Optional `LUMA_APP_VERSION` and `LUMA_BUILD_NUMBER` values set the packaged app's version.
+Both the app and gamma helper are built for each architecture, then merged with `lipo`. Optional `LUMA_APP_VERSION` and `LUMA_BUILD_NUMBER` values set the packaged app's version. Builds without an explicit version display a **Development** label. CI snapshots set `LUMA_DEVELOPMENT_BUILD=true` to retain that label with an explicit version. Release builds use the version and build number from the release workflow.
 
 `./scripts/package-release.sh VERSION BUILD_NUMBER ARCH [FILE_STEM]` builds a release disk image and writes its SHA-256 sidecar. Run it once per architecture to build both downloads.
 
@@ -103,7 +103,9 @@ The controller resolves the display group and individual participation before it
 
 The slider uses the Apple brightness adapter for native levels. Crossing into HDR writes native maximum when needed and reads it back before requesting Boost for the target. Returning to the native range removes that display's Boost. The controller waits for a confirmed restore or a result indicating that no restoration is needed. A conflict cancels the waiting request and stays visible in Diagnostics. A fresh native request can proceed after the helper gives up ownership. An unconfirmed restore continues to block native writes through the slider.
 
-The pending request tracks the latest slider value. The controller checks the selected display and its identity again before applying a deferred change. A display reconfiguration preserves the request when the selected target keeps its runtime ID and unique UUID. Target changes, ambiguous identity after reconfiguration and pause events invalidate outstanding requests. Other monitors can keep rendering throughout a transition.
+The pending request tracks the latest slider value. The controller checks the selected display and its identity again before applying a deferred change. A display reconfiguration preserves the request when the selected target keeps its runtime ID and unique UUID. Switching effects, explicitly switching off, changing targets, losing identity or pausing invalidates outstanding requests. Other monitors can keep rendering throughout a transition.
+
+Controls use cached native levels refreshed when opened, when displays change and on the visible controls timer. Slider writes require a fresh hardware read and readback. The same restoration guard protects writes to native maximum on HDR entry and each display in hardware brightness sync. With the controls closed, the display timer runs only for requested HDR targets that still need updates. Display notifications and renderer callbacks can restart it.
 
 The renderer reports each target's requested strength, confirmed RGB curve gain or presented Metal overlay gain, and current and potential EDR headroom. The Diagnostics tab shows these values and the render status. The clipboard report omits identifying display information and local paths.
 

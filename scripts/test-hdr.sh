@@ -12,6 +12,17 @@ swiftc -parse-as-library -warnings-as-errors \
     -o "$test_dir/lighting-state"
 "$test_dir/lighting-state"
 
+app_sources=()
+for source in Sources/LumaLuma/*.swift; do
+    if [[ "$source" != */Entry.swift ]]; then
+        app_sources+=("$source")
+    fi
+done
+swiftc -parse-as-library -warnings-as-errors \
+    "${app_sources[@]}" Tests/LumaLumaTests/AppControllerTests.swift \
+    -o "$test_dir/app-controller"
+"$test_dir/app-controller"
+
 swiftc -parse-as-library -warnings-as-errors \
     Sources/LumaLuma/GammaBoostSession.swift Tests/LumaLumaTests/GammaBoostSessionTests.swift \
     -o "$test_dir/hdr-gate"

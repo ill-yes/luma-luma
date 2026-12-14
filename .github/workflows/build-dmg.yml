@@ -59,6 +59,7 @@ jobs:
         env:
           ARCHITECTURE: ${{ inputs.architecture }}
           RELEASE_VERSION: ${{ inputs.release_version }}
+          LUMA_DEVELOPMENT_BUILD: ${{ inputs.release_version == '' }}
         run: |
           if [[ -n "$RELEASE_VERSION" ]]; then
             version="$RELEASE_VERSION"

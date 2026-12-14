@@ -35,7 +35,8 @@ struct StatusView: View {
             return "Standard display brightness"
         }
         if report.activeBoostDisplayCount > 0 {
-            if report.activeBoostDisplayCount < requested.count { return "HDR on some displays" }
+            let supported = requested.filter { $0.boostStatus != .unsupported }
+            if report.activeBoostDisplayCount < supported.count { return "HDR on some displays" }
             if report.currentHeadroom <= 1.01 { return "macOS is limiting HDR headroom" }
             return "HDR display brightness"
         }
@@ -252,9 +253,11 @@ enum AppVersion {
               !version.isEmpty else {
             return "Development build"
         }
+        let development = Bundle.main.object(forInfoDictionaryKey: "LumaLumaDevelopmentBuild") as? Bool == true
+        let label = development ? "Development \(version)" : "Version \(version)"
         if let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String, !build.isEmpty {
-            return "Version \(version) · Build \(build)"
+            return "\(label) · Build \(build)"
         }
-        return "Version \(version)"
+        return label
     }()
 }

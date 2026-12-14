@@ -31,7 +31,9 @@ The footer in both the menu bar controls and settings shows the installed app ve
 
 In the **Boost** tab, drag the brightness slider to **macOS 100%**. When the display confirms maximum native brightness, **HDR Boost** appears on the right. Keep dragging the same thumb to start Boost on the selected display, including from Off. The percentage next to **HDR Boost** shows the requested effect strength. With the slider focused, use the arrow keys to adjust it in one-percentage-point steps.
 
-When you drag back into the macOS range, Luma Luma releases Boost on that display and waits for any RGB curve restoration before writing the latest native brightness you selected. The HDR section disappears once the display confirms a lower native level. If restoration fails, the status shows the problem.
+When you drag back into the macOS range, Luma Luma releases Boost on that display and waits for any RGB curve restoration before writing the latest native brightness you selected. The HDR section disappears once the display confirms a lower native level. Switching effects or turning Boost off cancels a pending slider change. If restoration fails, the status shows the problem.
+
+Other HDR displays can stay boosted. Returning the last boosted HDR display to the macOS range turns Boost off even if SDR displays are connected.
 
 The native section is available on displays that support Apple brightness control. An HDR display without native control shows a **Boost** slider and uses the switch to apply it. For an SDR display with native control, the slider ends at 100%. Eclipse and Ring Light have their own controls.
 
@@ -132,7 +134,7 @@ Use the **Open URLs** action in the Shortcuts app with one of these commands.
 
 | URL | Action |
 | --- | --- |
-| `lumaluma://on` | Select and enable Boost. |
+| `lumaluma://on` | Select and enable Boost. If already enabled, keep the current Boost level. |
 | `lumaluma://off` | Turn the current effect off. |
 | `lumaluma://toggle` | Toggle the selected effect. |
 

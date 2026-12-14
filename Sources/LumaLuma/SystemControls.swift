@@ -25,14 +25,23 @@ struct PowerSnapshot {
     }
 }
 
+@MainActor
+protocol BrightnessHardware {
+    var canWriteBrightness: Bool { get }
+    func brightness(of display: CGDirectDisplayID) -> Double?
+    func setBrightness(
+        _ brightness: Double, reference: CGDirectDisplayID, followers: [CGDirectDisplayID]
+    ) -> BacklightSyncResult
+}
+
 // macOS doesn't provide a public API for writing Apple display backlight levels.
 // This adapter is optional, and a missing framework or unsupported display leaves native keys usable.
 @MainActor
-final class AppleBrightness {
+final class AppleBrightness: BrightnessHardware {
     private typealias Read = @convention(c) (CGDirectDisplayID, UnsafeMutablePointer<Float>) -> Int32
     private typealias Write = @convention(c) (CGDirectDisplayID, Float) -> Int32
 
-    private let library = DisplayServicesLibrary()
+    private lazy var library = DisplayServicesLibrary()
     private lazy var read: Read? = library.resolve("DisplayServicesGetBrightness", as: Read.self)
     private lazy var write: Write? = library.resolve("DisplayServicesSetBrightness", as: Write.self)
 
@@ -42,9 +51,7 @@ final class AppleBrightness {
         return Double(value)
     }
 
-    func supportsBrightnessControl(on display: CGDirectDisplayID) -> Bool {
-        write != nil && brightness(of: display) != nil
-    }
+    var canWriteBrightness: Bool { write != nil }
 
     func setBrightness(
         _ brightness: Double,
@@ -79,13 +86,13 @@ struct ConnectedDisplay {
     let id: CGDirectDisplayID
     let screen: NSScreen
     let identity: UUID?
+    let builtIn: Bool
 
     var boostKey: DisplayBoostKey {
         if let identity { return .persistent(identity) }
         return .connection(id)
     }
 
-    var builtIn: Bool { CGDisplayIsBuiltin(id) != 0 }
     var supportsHDR: Bool { screen.maximumPotentialExtendedDynamicRangeColorComponentValue > 1 }
     var choice: DisplayControlChoice { .init(id: id, name: screen.localizedName) }
 
@@ -94,12 +101,12 @@ struct ConnectedDisplay {
         let displays: [Self] = NSScreen.screens.compactMap { screen in
             let key = NSDeviceDescriptionKey("NSScreenNumber")
             guard let id = (screen.deviceDescription[key] as? NSNumber)?.uint32Value else { return nil }
-            return Self(id: id, screen: screen, identity: identity(of: id))
+            return Self(id: id, screen: screen, identity: identity(of: id), builtIn: CGDisplayIsBuiltin(id) != 0)
         }
         let identityCounts = Dictionary(grouping: displays.compactMap(\.identity), by: { $0 })
         return displays.map { display in
             guard let identity = display.identity, identityCounts[identity]?.count == 1 else {
-                return Self(id: display.id, screen: display.screen, identity: nil)
+                return Self(id: display.id, screen: display.screen, identity: nil, builtIn: display.builtIn)
             }
             return display
         }

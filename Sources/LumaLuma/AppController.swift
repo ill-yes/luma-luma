@@ -7,7 +7,7 @@ import os
 
 @MainActor
 final class AppController: NSObject, NSApplicationDelegate, ObservableObject {
-    let preferences = Preferences()
+    let preferences: Preferences
     @Published private var lighting = LightingState()
     @Published private(set) var report: DisplayRenderReport?
     @Published private var loginStatus: SMAppService.Status = .notRegistered
@@ -37,9 +37,10 @@ final class AppController: NSObject, NSApplicationDelegate, ObservableObject {
     }
 
     private let log = Logger(subsystem: "dev.illyes.lumaluma", category: "display")
-    private let renderer = DisplayRenderer()
+    private let renderer: any DisplayRendering
+    private let connectedDisplays: () -> [ConnectedDisplay]
     private var brightnessIndicator: BrightnessIndicator?
-    private lazy var hardware = AppleBrightness()
+    private let hardware: any BrightnessHardware
     private lazy var shortcuts = ShortcutController(
         onAction: { [weak self] action in self?.perform(action) },
         onBrightnessKey: { [weak self] increase, fine in
@@ -51,6 +52,8 @@ final class AppController: NSObject, NSApplicationDelegate, ObservableObject {
     private var controlsWindow: NSWindow?
     private var preferencesWindow: NSWindow?
     private var preferenceChanges: AnyCancellable?
+    private var configuredShortcuts: [ShortcutAction: KeyBinding]?
+    private var brightnessKeysRequired: Bool?
     private var tick: Timer?
     private var ambientTimer: Timer?
     private var powerTimer: Timer?
@@ -76,6 +79,20 @@ final class AppController: NSObject, NSApplicationDelegate, ObservableObject {
     private var sessionInactive = false
     private var ready = false
     private var pendingURLs: [URL] = []
+
+    override convenience init() {
+        self.init(preferences: Preferences(), renderer: DisplayRenderer(), hardware: AppleBrightness(),
+                  connectedDisplays: ConnectedDisplay.current)
+    }
+
+    init(preferences: Preferences, renderer: any DisplayRendering, hardware: any BrightnessHardware,
+         connectedDisplays: @escaping () -> [ConnectedDisplay]) {
+        self.preferences = preferences
+        self.renderer = renderer
+        self.hardware = hardware
+        self.connectedDisplays = connectedDisplays
+        super.init()
+    }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         renderer.onBoostStateChanged = { [weak self] in self?.queueRefresh() }
@@ -167,12 +184,16 @@ final class AppController: NSObject, NSApplicationDelegate, ObservableObject {
 
     func selectEffect(_ effect: LightingEffect) {
         guard selectedEffect != effect else { return }
+        brightnessTransition.cancel()
         takeManualControl()
         changeLighting { $0.selectEffect(effect) }
         saveManualLighting()
     }
 
     func setEnabled(_ enabled: Bool) {
+        // A slider can already have switched the effect off while the helper is
+        // still restoring. An explicit Off must supersede any queued reactivation.
+        if !enabled { brightnessTransition.cancel() }
         takeManualControl(suppressAuto: !enabled)
         changeLighting { $0.setEnabled(enabled) }
         saveManualLighting()
@@ -254,8 +275,8 @@ final class AppController: NSObject, NSApplicationDelegate, ObservableObject {
         }
     }
 
-    private func updateDisplayInventory() {
-        let connected = ConnectedDisplay.current()
+    func updateDisplayInventory() {
+        let connected = connectedDisplays()
         for display in connected {
             if let identity = display.identity {
                 if let previous = knownIdentities[display.id], previous != identity {
@@ -283,6 +304,7 @@ final class AppController: NSObject, NSApplicationDelegate, ObservableObject {
         displays = connected
         profileDisplays = connected.map(\.choice)
         reconcileControlTarget()
+        if controlsAreVisible && !paused { refreshNativeLevels() }
     }
 
     func displayProfile(for id: CGDirectDisplayID) -> DisplayProfile {
@@ -364,16 +386,19 @@ final class AppController: NSObject, NSApplicationDelegate, ObservableObject {
         )
     }
 
+    private var requestedHDRDisplays: [ConnectedDisplay] {
+        guard mode == .boost else { return [] }
+        return selectedDisplays.filter { $0.supportsHDR && requestedBoost(for: $0) > 0 }
+    }
+
     var brightnessControl: BrightnessControl? {
         guard let display = controlledDisplay else { return nil }
-        let level = nativeLevels[display.id]
-        let hasNativeControl = level != nil && hardware.supportsBrightnessControl(on: display.id)
         let requested = requestedBoost(for: display)
         let terminalFailure = report?.displays[display.id]?.boostStatus.isTerminalFailure == true
         let pending = brightnessTransition.request.flatMap {
             $0.matches(displayID: display.id, identity: display.identity) ? $0.destination : nil
         }
-        if hasNativeControl, let level {
+        if let level = nativeLevels[display.id], hardware.canWriteBrightness {
             let controlMode: BrightnessControl.Mode = display.supportsHDR ? .combined : .native
             let atMaximum = BrightnessControl.isNativeMaximum(level)
             let nativeValue = atMaximum ? 1 : level
@@ -438,7 +463,7 @@ final class AppController: NSObject, NSApplicationDelegate, ObservableObject {
         guard let request = brightnessTransition.request, brightnessTransition.restoration == nil else { return }
         guard !paused, let selected = controlledDisplay,
               request.matches(displayID: selected.id, identity: selected.identity),
-              let display = ConnectedDisplay.current().first(where: {
+              let display = connectedDisplays().first(where: {
                   request.matches(displayID: $0.id, identity: $0.identity)
               }) else {
             brightnessTransition.cancel()
@@ -456,9 +481,12 @@ final class AppController: NSObject, NSApplicationDelegate, ObservableObject {
                 awaitDisplayRestoration(on: id)
                 return
             }
-            guard hardware.brightness(of: id).map(BrightnessControl.isNativeMaximum) == true ||
-                writeNativeBrightness(1, on: id) else {
+            guard let current = hardware.brightness(of: id) else {
                 finishBrightnessChange(error: "Could not confirm 100% macOS brightness")
+                return
+            }
+            if !BrightnessControl.isNativeMaximum(current), let error = writeNativeBrightness(1, on: id) {
+                finishBrightnessChange(error: error)
                 return
             }
             if mode != .boost {
@@ -470,7 +498,9 @@ final class AppController: NSObject, NSApplicationDelegate, ObservableObject {
             setControlBoost(strength, on: display)
             finishBrightnessChange()
         case .native(let level):
-            let lowering = level < (hardware.brightness(of: id) ?? 0)
+            // Read once, after any asynchronous restoration and immediately before the write.
+            let current = restored ? hardware.brightness(of: id) : nil
+            let lowering = level < (current ?? 0)
             if requestedBoost(for: display) > 0 || (display.builtIn && lowering) {
                 takeManualControl(suppressAuto: true)
             }
@@ -484,13 +514,9 @@ final class AppController: NSObject, NSApplicationDelegate, ObservableObject {
                 awaitDisplayRestoration(on: id)
                 return
             }
-            guard writeNativeBrightness(level, on: id) else {
-                disableBoostWhenIdle()
-                finishBrightnessChange(error: "Could not set macOS brightness")
-                return
-            }
+            let error = current == nil ? "Could not read macOS brightness" : writeNativeBrightness(level, on: id)
             disableBoostWhenIdle()
-            finishBrightnessChange()
+            finishBrightnessChange(error: error)
         }
     }
 
@@ -513,8 +539,7 @@ final class AppController: NSObject, NSApplicationDelegate, ObservableObject {
     }
 
     private func disableBoostWhenIdle(cancelBrightnessTransition: Bool = true) {
-        guard mode == .boost, !isWaitingForBoostDisplay,
-              !selectedDisplays.contains(where: { requestedBoost(for: $0) > 0 }) else { return }
+        guard mode == .boost, !isWaitingForBoostDisplay, requestedHDRDisplays.isEmpty else { return }
         var next = lighting
         _ = next.setEnabled(false)
         setLighting(next, cancelBrightnessTransition: cancelBrightnessTransition)
@@ -535,12 +560,14 @@ final class AppController: NSObject, NSApplicationDelegate, ObservableObject {
         updateRefreshTimer()
     }
 
-    private func writeNativeBrightness(_ level: Double, on id: CGDirectDisplayID) -> Bool {
-        guard hardware.supportsBrightnessControl(on: id),
+    private func writeNativeBrightness(_ level: Double, on id: CGDirectDisplayID) -> String? {
+        guard renderer.allowsNativeWrite(on: id) else { return DisplayBoostStatus.restorationFailed.title }
+        let error = level == 1 ? "Could not confirm 100% macOS brightness" : "Could not set macOS brightness"
+        guard hardware.canWriteBrightness,
               hardware.setBrightness(level, reference: id, followers: []).referenceSucceeded,
-              let actual = hardware.brightness(of: id) else { return false }
+              let actual = hardware.brightness(of: id) else { return error }
         nativeLevels[id] = actual
-        return level < 1 || BrightnessControl.isNativeMaximum(actual)
+        return level < 1 || BrightnessControl.isNativeMaximum(actual) ? nil : error
     }
 
     private func finishBrightnessChange(error: String? = nil) {
@@ -638,7 +665,7 @@ final class AppController: NSObject, NSApplicationDelegate, ObservableObject {
     }
 
     private func resetRendering() {
-        renderer.clear()
+        renderer.clear(waitForGammaRestoration: false)
         report = nil
     }
 
@@ -687,8 +714,7 @@ final class AppController: NSObject, NSApplicationDelegate, ObservableObject {
         updateBrightnessKeyStatus()
         NSApplication.shared.activate(ignoringOtherApps: true)
         preferencesWindow?.makeKeyAndOrderFront(nil)
-        queueRefresh()
-        updateRefreshTimer()
+        controlsDidOpen()
     }
 
     func showDiagnostics() {
@@ -705,8 +731,7 @@ final class AppController: NSObject, NSApplicationDelegate, ObservableObject {
         }
         NSApplication.shared.activate(ignoringOtherApps: true)
         controlsWindow?.makeKeyAndOrderFront(nil)
-        queueRefresh()
-        updateRefreshTimer()
+        controlsDidOpen()
     }
 
     private func makeWindow<Content: View>(
@@ -780,6 +805,11 @@ final class AppController: NSObject, NSApplicationDelegate, ObservableObject {
         }
         popover?.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
         popover?.contentViewController?.view.window?.level = .statusBar
+        controlsDidOpen()
+    }
+
+    private func controlsDidOpen() {
+        if !paused { refreshNativeLevels() }
         queueRefresh()
         updateRefreshTimer()
     }
@@ -875,31 +905,35 @@ final class AppController: NSObject, NSApplicationDelegate, ObservableObject {
         displayBoost = saved.displayBoost
     }
 
-    private func updateShortcuts() {
-        let error = shortcuts.update(bindings: preferences.shortcuts)
-        if error != shortcutError { shortcutError = error }
-        updateBrightnessKeyStatus()
+    private func updateShortcuts(force: Bool = false) {
+        if force || configuredShortcuts != preferences.shortcuts {
+            configuredShortcuts = preferences.shortcuts
+            let error = shortcuts.update(bindings: preferences.shortcuts)
+            if error != shortcutError { shortcutError = error }
+        }
+        if force || brightnessKeysRequired != (preferences.nativeBrightnessKeys || preferences.syncHardwareBrightness) {
+            updateBrightnessKeyStatus()
+        }
     }
 
     private func updateBrightnessKeyStatus() {
         let needsNativeKeys = preferences.nativeBrightnessKeys || preferences.syncHardwareBrightness
+        brightnessKeysRequired = needsNativeKeys
         let status = shortcuts.setBrightnessKeysEnabled(needsNativeKeys)
         if status != brightnessKeyStatus { brightnessKeyStatus = status }
     }
 
+    var displayRefreshInterval: TimeInterval? {
+        guard !paused else { return nil }
+        if requestedHDRDisplays.contains(where: { report?.displays[$0.id]?.boostStatus.isTerminalFailure != true }) {
+            return 0.25
+        }
+        return controlsAreVisible ? 0.5 : nil
+    }
+
     private func updateRefreshTimer() {
         updateAutomationTimers()
-        let interval: TimeInterval
-        if paused {
-            tick?.invalidate()
-            tick = nil
-            return
-        }
-        if mode == .boost, selectedDisplays.contains(where: { requestedBoost(for: $0) > 0 }) {
-            interval = 0.25
-        } else if controlsAreVisible {
-            interval = 0.5
-        } else {
+        guard let interval = displayRefreshInterval else {
             tick?.invalidate()
             tick = nil
             return
@@ -909,6 +943,7 @@ final class AppController: NSObject, NSApplicationDelegate, ObservableObject {
         let timer = Timer(timeInterval: interval, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self else { return }
+                if self.controlsAreVisible { self.refreshNativeLevels() }
                 self.refreshDisplays()
                 self.updateRefreshTimer()
             }
@@ -1045,14 +1080,15 @@ final class AppController: NSObject, NSApplicationDelegate, ObservableObject {
         if ambientStatus != status { ambientStatus = status }
     }
 
+    func refreshNativeLevels() {
+        let levels = Dictionary(uniqueKeysWithValues: displays.compactMap { display in
+            hardware.brightness(of: display.id).map { (display.id, $0) }
+        })
+        if levels != nativeLevels { nativeLevels = levels }
+    }
+
     private func refreshDisplays() {
         guard ready, !paused else { return }
-        if controlsAreVisible {
-            let levels = Dictionary(uniqueKeysWithValues: displays.compactMap { display in
-                hardware.brightness(of: display.id).map { (display.id, $0) }
-            })
-            if levels != nativeLevels { nativeLevels = levels }
-        }
         let targets = selectedDisplays.map { display in
             let profile = displayProfile(for: display.id)
             return DisplayRenderTarget(
@@ -1074,9 +1110,10 @@ final class AppController: NSObject, NSApplicationDelegate, ObservableObject {
         }
         if rendered != report {
             report = rendered
+            updateStatusItem()
+            updateRefreshTimer()
             log.info("Mode \(self.mode.rawValue, privacy: .public); selected displays \(rendered.displayCount); rendered boost \(rendered.activeBoostDisplayCount) / \(rendered.targetBoostDisplayCount); headroom \(rendered.currentHeadroom, format: .fixed(precision: 2)) / \(rendered.potentialHeadroom, format: .fixed(precision: 2))")
         }
-        updateStatusItem()
     }
 
     private func queueRefresh() {
@@ -1088,7 +1125,7 @@ final class AppController: NSObject, NSApplicationDelegate, ObservableObject {
         }
     }
 
-    private func perform(_ action: ShortcutAction) {
+    func perform(_ action: ShortcutAction) {
         switch action {
         case .toggle: toggle()
         case .increase, .decrease:
@@ -1099,14 +1136,16 @@ final class AppController: NSObject, NSApplicationDelegate, ObservableObject {
 
     private func changeLevel(by amount: Double, on display: ConnectedDisplay) {
         let value: Double
-        takeManualControl()
         switch mode {
         case .off:
-            guard amount > 0 else { return }
+            guard amount > 0, display.supportsHDR else { return }
             select(.boost)
             value = savedBoost(for: display.id)
         case .boost:
-            value = min(1, max(0, requestedBoost(for: display) + amount))
+            guard display.supportsHDR else { return }
+            let current = requestedBoost(for: display)
+            value = min(1, max(0, current + amount))
+            guard value != current else { return }
             setControlBoost(value, on: display)
         case .eclipse:
             let dim = min(0.95, max(0, (displayProfile(for: display.id).dim ?? preferences.dim) - amount))
@@ -1134,7 +1173,7 @@ final class AppController: NSObject, NSApplicationDelegate, ObservableObject {
         }
     }
 
-    private func handleBrightnessKey(increase: Bool, fine: Bool) -> Bool {
+    func handleBrightnessKey(increase: Bool, fine: Bool) -> Bool {
         guard !paused else { return false }
         let step = BrightnessKeyRouting.step(fine: fine)
         let change = increase ? step : -step
@@ -1179,9 +1218,9 @@ final class AppController: NSObject, NSApplicationDelegate, ObservableObject {
             brightnessTransition.cancel()
         }
         guard preferences.syncHardwareBrightness, let level else { return false }
-        guard !renderer.isRestoringCurve(on: reference.id) else { return false }
+        guard renderer.allowsNativeWrite(on: reference.id) else { return false }
         let followers = selected.map(\.id).filter {
-            $0 != reference.id && !renderer.isRestoringCurve(on: $0) && hardware.brightness(of: $0) != nil
+            $0 != reference.id && renderer.allowsNativeWrite(on: $0) && hardware.brightness(of: $0) != nil
         }
         guard !followers.isEmpty else { return false }
         let result = hardware.setBrightness(level + change, reference: reference.id, followers: followers)
@@ -1282,7 +1321,7 @@ final class AppController: NSObject, NSApplicationDelegate, ObservableObject {
             updateStatusItem()
         } else {
             updateDisplayInventory()
-            updateShortcuts()
+            updateShortcuts(force: true)
             refreshAutomation()
             queueRefresh()
         }

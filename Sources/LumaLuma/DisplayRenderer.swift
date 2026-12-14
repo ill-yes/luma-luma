@@ -67,7 +67,30 @@ struct DisplayRenderReport: Equatable {
 }
 
 @MainActor
-final class DisplayRenderer {
+protocol DisplayRendering: AnyObject {
+    var onBoostStateChanged: (() -> Void)? { get set }
+    var isRestoringCurve: Bool { get }
+    func isRestoringCurve(on displayID: CGDirectDisplayID) -> Bool
+    func curveWarning(on displayID: CGDirectDisplayID) -> DisplayBoostStatus?
+    func restoreBrightness(on displayID: CGDirectDisplayID, completion: @escaping (GammaEndResult) -> Void)
+    func forgetDisplay(_ id: CGDirectDisplayID)
+    func reassociateDisplay(from oldID: CGDirectDisplayID, to newID: CGDirectDisplayID)
+    func keyBoostState(
+        displayID: CGDirectDisplayID, screen: NSScreen, region: BoostRegion, requested: Bool
+    ) -> BrightnessKeyRouting.BoostState
+    func apply(_ targets: [DisplayRenderTarget]) -> DisplayRenderReport
+    func clear(waitForGammaRestoration: Bool)
+}
+
+extension DisplayRendering {
+    func allowsNativeWrite(on displayID: CGDirectDisplayID) -> Bool {
+        // A conflict relinquishes ownership. An unconfirmed restore still blocks writes.
+        !isRestoringCurve(on: displayID) && curveWarning(on: displayID) != .restorationFailed
+    }
+}
+
+@MainActor
+final class DisplayRenderer: DisplayRendering {
     var onBoostStateChanged: (() -> Void)?
 
     private var overlays: [CGDirectDisplayID: ScreenOverlays] = [:]

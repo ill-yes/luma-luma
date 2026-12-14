@@ -54,7 +54,10 @@ struct LightingStateTests {
         precondition(state.activate(.boost, keyboardBoost: 1.0 / 16))
         precondition(!state.selectEffect(.boost))
         precondition(!state.setEnabled(true))
+        precondition(!state.activate(.boost))
         precondition(state.keyboardBoost == 1.0 / 16)
+        precondition(state.activate(.boost, keyboardBoost: 2.0 / 16))
+        precondition(state.keyboardBoost == 2.0 / 16)
         precondition(state.mode == .boost)
     }
 
